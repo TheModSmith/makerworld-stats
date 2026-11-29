@@ -1,0 +1,10 @@
+{
+  "domain": "makerworld",
+  "name": "MakerWorld Stats",
+  "version": "0.1.1",
+  "config_flow": true,
+  "documentation": "https://github.com/dreed47/omarchy-makerworld",
+  "codeowners": [],
+  "iot_class": "cloud_polling",
+  "requirements": []
+}

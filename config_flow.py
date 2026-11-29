@@ -1,0 +1,64 @@
+import aiohttp
+import voluptuous as vol
+from homeassistant import config_entries
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from .api import Client, LOGIN, tokens, ApiError, AuthError
+from . import DOMAIN
+
+class MakerWorldFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    VERSION = 1
+    account = ''
+    tfa_key = ''
+    reauth_entry = None
+    @property
+    def client(self): return Client(async_get_clientsession(self.hass))
+    async def finish(self, t):
+        await self.client.profile(t['access_token'])
+        if self.reauth_entry:
+            self.hass.config_entries.async_update_entry(self.reauth_entry, data={'account':self.account, **t})
+            await self.hass.config_entries.async_reload(self.reauth_entry.entry_id)
+            return self.async_abort(reason='reauth_successful')
+        await self.async_set_unique_id(self.account.casefold())
+        self._abort_if_unique_id_configured()
+        return self.async_create_entry(title=self.account, data={'account':self.account, **t})
+    async def async_step_reauth(self, entry_data):
+        self.reauth_entry = self.hass.config_entries.async_get_entry(self.context['entry_id'])
+        self.account = entry_data['account']
+        return await self.async_step_user()
+    async def async_step_user(self, user_input=None):
+        errors = {}
+        if user_input:
+            account = user_input['account'].strip()
+            if self.reauth_entry and account.casefold() != self.account.casefold():
+                errors['base'] = 'wrong_account'
+            else:
+                self.account = account
+                try:
+                    status,obj,_ = await self.client.request('POST', LOGIN, {'account':account,'password':user_input['password'],'apiError':''})
+                    t = tokens(obj)
+                    if t and status == 200: return await self.finish(t)
+                    self.tfa_key = obj.get('tfaKey') or obj.get('tfa_key') or ''
+                    if self.tfa_key: return await self.async_step_tfa()
+                    if str(obj.get('loginType') or obj.get('login_type') or '').lower() in ('verifycode','verify_code','email','emailcode'):
+                        return await self.async_step_email()
+                    errors['base'] = 'invalid_auth' if status in (200,400,401,403) else 'cannot_connect'
+                except (aiohttp.ClientError, TimeoutError, ApiError): errors['base']='cannot_connect'
+                except AuthError: errors['base']='invalid_auth'
+        return self.async_show_form(step_id='user', data_schema=vol.Schema({vol.Required('account',default=self.account):str,vol.Required('password'):TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))}), errors=errors)
+    async def async_step_email(self, user_input=None): return await self.verify('email',user_input)
+    async def async_step_tfa(self, user_input=None): return await self.verify('tfa',user_input)
+    async def verify(self, step, user_input):
+        errors={}
+        if user_input:
+            try:
+                code=user_input['code'].strip()
+                if step=='email': status,obj,cookie=await self.client.request('POST',LOGIN,{'account':self.account,'code':code})
+                else: status,obj,cookie=await self.client.request('POST','/api/sign-in/tfa',{'tfaKey':self.tfa_key,'tfaCode':code},base='https://bambulab.com')
+                t=tokens(obj)
+                if step=='tfa' and not t and cookie: t={'access_token':cookie.value,'refresh_token':''}
+                if status==200 and t: return await self.finish(t)
+                errors['base']='invalid_auth'
+            except (aiohttp.ClientError, TimeoutError, ApiError): errors['base']='cannot_connect'
+            except AuthError: errors['base']='invalid_auth'
+        return self.async_show_form(step_id=step,data_schema=vol.Schema({vol.Required('code'):str}),errors=errors)

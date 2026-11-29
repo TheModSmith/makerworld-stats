@@ -1,0 +1,36 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Sign in to MakerWorld Stats",
+        "description": "Use your personal Bambu Lab account (global region).",
+        "data": {
+          "account": "Email or account",
+          "password": "Password"
+        }
+      },
+      "email": {
+        "title": "Email verification",
+        "description": "Enter the code sent by Bambu Lab.",
+        "data": {
+          "code": "Verification code"
+        }
+      },
+      "tfa": {
+        "title": "Two-factor authentication",
+        "data": {
+          "code": "Authenticator code"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Authentication failed",
+      "cannot_connect": "Unable to retrieve MakerWorld profile",
+      "wrong_account": "Use the original account"
+    },
+    "abort": {
+      "already_configured": "Account already configured",
+      "reauth_successful": "Reauthentication successful"
+    }
+  }
+}
