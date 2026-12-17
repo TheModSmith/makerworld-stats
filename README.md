@@ -13,7 +13,7 @@ Developed by **TheModSmith**.
 - Followers
 - Boosts received
 - Available boost tokens
-- Remaining balance, unspent count and tracked count for manually registered gift cards (optional)
+- Automatic gift card discovery, remaining balance, unspent count and tracked count (optional)
 - Automatic hourly updates
 - Independent of the Bambu Lab printer integration
 
@@ -29,7 +29,7 @@ Developed by **TheModSmith**.
 ## Manual Installation
 
 1. Download this repository.
-2. Copy the `custom_components/makerworld` folder into your Home Assistant `custom_components` directory.
+2. Copy the integration files from the repository root into `custom_components/makerworld` in your Home Assistant configuration directory.
 3. Restart Home Assistant and add the integration.
 
 ## Credits
@@ -44,8 +44,15 @@ This is an unofficial integration and is not affiliated with MakerWorld or Bambu
 
 MIT
 
-## Gift card privacy
+## Automatic gift card tracking (optional)
 
-Gift card tracking is disabled by default. Open the integration's options to enter only the `PR-` redemption references (not the checkout codes) and select a currency. Find each reference in the `redeemNo` parameter of a Check Status request in the browser's Network panel. All references must belong to the same region and currency; a shared currency symbol alone cannot distinguish regions. Add newly redeemed cards manually. Remove all references to disable tracking.
+Open Settings → Devices & services → MakerWorld Stats → Configure. Enable **automatic gift card tracking** and submit. This discovers existing and newly redeemed gift cards every hourly refresh using the existing MakerWorld login. No manual references or currency selection are required. You can also refresh using `homeassistant.update_entity` on a MakerWorld Stats sensor.
 
-The integration never requests redemption history, which includes spendable gift card codes. It calls only MakerWorld's read-only status endpoint using the existing login token and the supplied references. Only the aggregate balance, currency and counts enter the coordinator and sensor states. References are saved in integration options; do not share those or credentials publicly. Unexpected status response schemas are rejected without logging response bodies. This behavior is based on the observed API response; the server could change its response in the future.
+After upgrading from v0.1.4, explicitly enable the new option: previous manual tracking does not automatically grant permission to download redemption history. Saving the new options removes the legacy references and currency from the active configuration (old backups may still contain them). Existing sensor unique IDs are unchanged. Disable the option at any time to stop gift card requests.
+
+### Privacy and limitations
+
+- MakerWorld's read-only redemption history API may include spendable gift card codes. When tracking is enabled, these responses temporarily enter Home Assistant's memory. The integration extracts only redemption references and currency, and does not intentionally persist, log, expose or forward gift card codes. References are used only for read-only balance requests to MakerWorld. Only aggregate statistics enter the coordinator and sensor states. Python cannot guarantee secure memory erasure; external debugging, network inspection or memory dumps are outside this guarantee.
+- Tracking is disabled by default. No redemption history or balance requests are made while disabled.
+- Currency is detected from redemption history and checked against the status response. A combined balance is unavailable when currencies differ or there are no cards with a known currency. Counts remain available for valid empty or mixed-currency histories. If a history or balance request fails, gift card sensors are unavailable rather than showing misleading partial totals; other creator statistics continue to update.
+- These are unofficial API endpoints and response schemas; they may change. The status response schema was observed in a browser capture; the history parser follows the earlier integration's expected schema and requires live validation.

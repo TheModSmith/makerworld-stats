@@ -5,7 +5,7 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from .api import Client, LOGIN, tokens, unwrap, ApiError, AuthError, CsrfError, redemption_refs, CURRENCY_SYMBOLS
+from .api import Client, LOGIN, tokens, unwrap, ApiError, AuthError, CsrfError, GIFT_CARD_TRACKING
 from . import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -99,20 +99,13 @@ class MakerWorldFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 class GiftCardOptions(config_entries.OptionsFlowWithReload):
     async def async_step_init(self, user_input=None):
-        errors = {}
         if user_input is not None:
-            try:
-                refs = redemption_refs(user_input.get('gift_card_references', ''))
-            except ValueError:
-                errors['gift_card_references'] = 'invalid_references'
-            else:
-                return self.async_create_entry(title='', data={
-                    'gift_card_references': '\n'.join(refs),
-                    'gift_card_currency': user_input['gift_card_currency'],
-                })
+            # Replacing options also removes legacy manual references and currency.
+            return self.async_create_entry(title='', data={
+                GIFT_CARD_TRACKING: user_input[GIFT_CARD_TRACKING],
+            })
         schema = vol.Schema({
-            vol.Optional('gift_card_references', default=''): TextSelector(TextSelectorConfig(multiline=True)),
-            vol.Required('gift_card_currency', default='GBP'): vol.In(list(CURRENCY_SYMBOLS)),
+            vol.Required(GIFT_CARD_TRACKING, default=False): bool,
         })
-        return self.async_show_form(step_id='init', errors=errors,
+        return self.async_show_form(step_id='init',
             data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options))

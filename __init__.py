@@ -4,7 +4,7 @@ import aiohttp
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.exceptions import ConfigEntryAuthFailed
-from .api import Client, AuthError, ApiError
+from .api import Client, AuthError, ApiError, GIFT_CARD_TRACKING
 DOMAIN = 'makerworld'
 class Coordinator(DataUpdateCoordinator):
     def __init__(self, hass, entry):
@@ -21,14 +21,12 @@ class Coordinator(DataUpdateCoordinator):
                 self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, **t})
                 token = t['access_token']
                 data = await self.client.profile(token)
-            try:
-                data.update(await self.client.gift_cards(
-                    token, self.entry.options.get('gift_card_references', ''),
-                    self.entry.options.get('gift_card_currency', 'GBP')
-                ))
-            except (ApiError, aiohttp.ClientError, TimeoutError):
-                # Do not log response bodies, redemption IDs, or gift card codes.
-                self.logger.debug('MakerWorld gift card statistics unavailable')
+            if self.entry.options.get(GIFT_CARD_TRACKING, False) is True:
+                try:
+                    data.update(await self.client.gift_cards(token))
+                except (ApiError, aiohttp.ClientError, TimeoutError):
+                    # Do not log exceptions, response bodies, references or codes.
+                    self.logger.debug('MakerWorld gift card statistics unavailable')
             return data
         except AuthError as exc: raise ConfigEntryAuthFailed('MakerWorld login expired') from exc
         except (ApiError, aiohttp.ClientError, TimeoutError) as exc: raise UpdateFailed('MakerWorld request failed') from exc

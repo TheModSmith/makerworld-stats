@@ -39,15 +39,11 @@
     "step": {
       "init": {
         "title": "Gift card tracking (optional)",
-        "description": "Enter only PR- redemption references from Check Status requests, one per line. Never enter actual gift card codes. All references must belong to the selected currency and region. Leave blank to disable tracking.",
+        "description": "Enable automatic discovery and balance tracking. MakerWorld redemption history may contain spendable gift card codes. These are received temporarily in memory, but the integration does not intentionally store, log, display or forward them. Only aggregate statistics are exposed. Save to remove any old manual redemption references.",
         "data": {
-          "gift_card_references": "Redemption references",
-          "gift_card_currency": "Currency"
+          "gift_card_tracking": "Enable automatic gift card tracking"
         }
       }
-    },
-    "error": {
-      "invalid_references": "Enter unique PR- redemption references only, not gift card codes."
     }
   }
 }

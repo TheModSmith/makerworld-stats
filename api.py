@@ -16,22 +16,14 @@ LOGIN = '/v1/user-service/user/login'
 PROFILE = '/v1/design-user-service/my/profile'
 REFRESH = '/v1/user-service/user/refreshtoken'
 MAKERWORLD_WEB = 'https://makerworld.com'
+REDEMPTION_HISTORY = '/v1/point-service/redeem/history'
 GIFT_CARD_STATUS = '/v1/point-service/giftcard/selfBuiltStatus'
 GIFT_CARD_FIELDS = ('gift_card_balance', 'unspent_gift_cards', 'gift_cards_redeemed')
 
-# Only accept redemption references, never checkout/redeemable gift card codes.
+# Only use redemption references in status requests, never spendable codes.
 REDEMPTION_REF = re.compile(r"PR-[0-9]{14}-[A-Za-z0-9]{4}", re.ASCII)
 CURRENCY_SYMBOLS = {'GBP': '£', 'EUR': '€', 'USD': '$', 'CAD': '$', 'AUD': '$'}
-
-def redemption_refs(value):
-    if not isinstance(value, str):
-        raise ValueError('Invalid redemption references')
-    refs = value.split()
-    if len(refs) > 500 or len(set(refs)) != len(refs) or any(
-        not REDEMPTION_REF.fullmatch(ref) for ref in refs
-    ):
-        raise ValueError('Invalid or duplicate redemption references')
-    return refs
+GIFT_CARD_TRACKING = 'gift_card_tracking'
 
 class AuthError(Exception): pass
 class ApiError(Exception): pass
@@ -122,53 +114,116 @@ class Client:
         if status in (401,403): raise AuthError()
         if status != 200: raise ApiError(f'HTTP {status}')
         return parse(obj)
-    async def gift_cards(self, token, references, currency):
-        """Only call the balance endpoint; never download redemption history."""
+    async def _gift_request(self, path, token, params):
+        """Read from MakerWorld's website; never log or persist raw responses."""
+        status, obj, _ = await self.request(
+            'GET', '/api' + path + '?' + urlencode(params),
+            base=MAKERWORLD_WEB, cookies={'token': token},
+            extra_headers={
+                'X-BBL-Client-Type': 'web',
+                'X-BBL-Client-Version': '00.00.00.01',
+                'X-BBL-App-Source': 'makerworld',
+                'X-BBL-Client-Name': 'MakerWorld',
+                'Referer': MAKERWORLD_WEB + '/en/points?type=RedeemHistory',
+            },
+        )
+        if status != 200:
+            raise ApiError(f'Gift card request HTTP {status}')
+        return unwrap(obj)
+
+    async def _gift_card_page(self, token, offset, limit):
+        """Project sensitive history into references and currency only.
+
+        The history response may contain spendable codes. Keep the raw page
+        local to this call, do not return it, and release it before checking
+        any balances. Python cannot guarantee secure erasure of memory.
+        """
+        page = await self._gift_request(
+            REDEMPTION_HISTORY, token, {'offset': offset, 'limit': limit}
+        )
+        total, hits = page.get('total'), page.get('hits')
+        if type(total) is not int or total < 0 or not isinstance(hits, list):
+            raise ApiError('Invalid gift card history')
+        if len(hits) > limit or offset + len(hits) > total:
+            raise ApiError('Invalid gift card history page size')
+        cards = {}
+        seen = set()
+        for row in hits:
+            if not isinstance(row, dict):
+                raise ApiError('Invalid redemption record')
+            info = row.get('selfBuiltGiftCardInfo')
+            if not info:
+                if row.get('productTypeId') in (6, '6'):
+                    raise ApiError('Unsupported gift card redemption record')
+                continue
+            card = info.get('selfBuiltGiftcard') if isinstance(info, dict) else None
+            if not isinstance(card, dict):
+                raise ApiError('Invalid gift card record')
+            number = row.get('redeemNo')
+            if not isinstance(number, str) or not REDEMPTION_REF.fullmatch(number) or number in seen:
+                raise ApiError('Invalid or duplicate redemption reference')
+            seen.add(number)
+            shop = card.get('shop') or row.get('shop') or {}
+            currency = shop.get('currency') if isinstance(shop, dict) else None
+            if not isinstance(currency, str) or not re.fullmatch(r'[A-Z]{3}', currency):
+                raise ApiError('Gift card currency missing')
+            cards[number] = currency
+        return total, len(hits), cards
+
+    async def _discover_gift_cards(self, token):
+        cards = {}
+        offset = 0
+        expected_total = None
+        for _ in range(1000):
+            total, count, batch = await self._gift_card_page(token, offset, 10)
+            if expected_total is None:
+                expected_total = total
+            if total != expected_total or cards.keys() & batch.keys():
+                raise ApiError('Gift card history changed during refresh')
+            cards.update(batch)
+            offset += count
+            if offset == total:
+                return cards
+            if not count:
+                raise ApiError('Incomplete gift card history')
+        raise ApiError('Gift card history page limit exceeded')
+
+    async def _gift_card_balance(self, token, number, currency):
+        obj = await self._gift_request(GIFT_CARD_STATUS, token, {'redeemNo': number})
+        # The observed response contains only these three fields.
+        if set(obj) != {'status', 'balance', 'balanceType'}:
+            raise ApiError('Unexpected gift card response schema')
+        if type(obj['status']) is not int or obj['status'] != 0:
+            raise ApiError('Unsupported gift card status')
+        if obj['balanceType'] not in (currency, CURRENCY_SYMBOLS.get(currency, currency)):
+            raise ApiError('Gift card currency mismatch')
+        raw = obj['balance']
+        if type(raw) not in (int, float):
+            raise ApiError('Invalid gift card balance')
         try:
-            refs = redemption_refs(references)
-        except ValueError:
-            raise ApiError('Invalid gift card references') from None
-        if not refs:
-            return {}  # Opt-in only; no gift-card network requests by default.
-        if currency not in CURRENCY_SYMBOLS:
-            raise ApiError('Unsupported gift card currency')
+            amount = Decimal(str(raw))
+        except InvalidOperation:
+            raise ApiError('Invalid gift card balance') from None
+        if not amount.is_finite() or amount < 0:
+            raise ApiError('Invalid gift card balance')
+        return amount
+
+    async def gift_cards(self, token):
+        """Discover cards on every refresh and expose aggregate values only."""
+        cards = await self._discover_gift_cards(token)
+        currencies = set(cards.values())
         balance = Decimal(0)
         unspent = 0
-        for number in refs:
-            path = '/api' + GIFT_CARD_STATUS + '?' + urlencode({'redeemNo': number})
-            status, obj, _ = await self.request(
-                'GET', path, base=MAKERWORLD_WEB, cookies={'token': token},
-                extra_headers={
-                    'X-BBL-Client-Type': 'web',
-                    'X-BBL-Client-Version': '00.00.00.01',
-                    'X-BBL-App-Source': 'makerworld',
-                    'X-BBL-Client-Name': 'MakerWorld',
-                    'Referer': MAKERWORLD_WEB + '/en/points?type=RedeemHistory',
-                },
-            )
-            if status != 200:
-                raise ApiError(f'Gift card request HTTP {status}')
-            # The captured response contains only status, balance and balanceType.
-            # Fail closed on an unexpected schema; never forward or log raw JSON.
-            if set(obj) != {'status', 'balance', 'balanceType'}:
-                raise ApiError('Unexpected gift card response schema')
-            if type(obj['status']) is not int or obj['status'] != 0:
-                raise ApiError('Unsupported gift card status')
-            if obj['balanceType'] not in (currency, CURRENCY_SYMBOLS[currency]):
-                raise ApiError('Gift card currency mismatch')
-            raw = obj['balance']
-            if type(raw) not in (int, float):
-                raise ApiError('Invalid gift card balance')
-            try:
-                amount = Decimal(str(raw))
-            except InvalidOperation:
-                raise ApiError('Invalid gift card balance') from None
-            if not amount.is_finite() or amount < 0:
-                raise ApiError('Invalid gift card balance')
+        for number, currency in cards.items():
+            amount = await self._gift_card_balance(token, number, currency)
             balance += amount
             unspent += amount > 0
-        return {'gift_cards_redeemed': len(refs), 'unspent_gift_cards': unspent,
-                'gift_card_currency': currency, 'gift_card_balance': balance}
+        result = {'gift_cards_redeemed': len(cards), 'unspent_gift_cards': unspent}
+        # No misleading monetary total for mixed currencies or unknown currency.
+        if len(currencies) == 1:
+            result['gift_card_currency'] = currencies.pop()
+            result['gift_card_balance'] = balance
+        return result
 
     async def refresh(self, data):
         refresh = data.get('refresh_token')
