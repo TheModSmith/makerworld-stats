@@ -1,13 +1,20 @@
 """API protocol adapted from omarchy-makerworld 0.3.0, David Reed (MIT)."""
 import math
+import logging
 import aiohttp
 
+_LOGGER = logging.getLogger(__name__)
 BASE = 'https://api.bambulab.com'
+WEB_BASE = 'https://bambulab.com'
+CSRF = '/api/csrf'
+TFA_LOGIN = '/api/sign-in/tfa'
+EMAIL_CODE = '/v1/user-service/user/sendemail/code'
 LOGIN = '/v1/user-service/user/login'
 PROFILE = '/v1/design-user-service/my/profile'
 REFRESH = '/v1/user-service/user/refreshtoken'
 class AuthError(Exception): pass
 class ApiError(Exception): pass
+class CsrfError(ApiError): pass
 
 def unwrap(obj):
     for _ in range(4):
@@ -40,14 +47,55 @@ def parse(obj):
 
 class Client:
     def __init__(self, session): self.session = session
-    async def request(self, method, path, payload=None, token=None, base=BASE):
+    async def request(self, method, path, payload=None, token=None, base=BASE, *, extra_headers=None, cookies=None, cookie_name='token'):
         headers = {'User-Agent':'bambu_network_agent/01.09.05.01','Accept':'application/json'}
         if token: headers['Authorization'] = 'Bearer '+token
-        async with self.session.request(method, base+path, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False) as r:
+        if extra_headers: headers.update(extra_headers)
+        async with self.session.request(method, base+path, json=payload, headers=headers, cookies=cookies, timeout=aiohttp.ClientTimeout(total=20), allow_redirects=False) as r:
             try: obj = await r.json(content_type=None)
             except (ValueError, aiohttp.ClientError): obj = {}
             if not isinstance(obj, dict): obj = {}
-            return r.status, obj, r.cookies.get('token')
+            return r.status, obj, r.cookies.get(cookie_name)
+
+    async def verify_tfa(self, tfa_key, code):
+        """Obtain the website's CSRF cookie before submitting an authenticator code."""
+        status, _, csrf = await self.request(
+            'GET', CSRF, base=WEB_BASE, cookie_name='bbl_csrf_token'
+        )
+        _LOGGER.debug('MakerWorld CSRF request: HTTP %s, cookie present: %s', status, bool(csrf))
+        if status == 429 or status >= 500:
+            raise ApiError(f'CSRF HTTP {status}')
+        if status not in (200, 204) or not csrf or not csrf.value:
+            raise CsrfError('Unable to obtain CSRF cookie')
+        status, obj, cookie = await self.request(
+            'POST', TFA_LOGIN, {'tfaKey': tfa_key, 'tfaCode': code},
+            base=WEB_BASE,
+            extra_headers={'x-bbl-csrf-token': csrf.value},
+            cookies={'bbl_csrf_token': csrf.value},
+        )
+        _LOGGER.debug('MakerWorld authenticator verification: HTTP %s', status)
+        error = ' '.join(str(obj.get(k, '')) for k in ('error', 'reason', 'message')).lower()
+        if status == 403 and ('csrf' in error or 'missing_cookie' in error):
+            raise CsrfError('Authenticator endpoint rejected CSRF credentials')
+        if status == 429 or status >= 500 or status in (403, 404):
+            raise ApiError(f'TFA HTTP {status}')
+        t = tokens(obj)
+        if status == 200:
+            if t:
+                return t
+            if cookie and cookie.value:
+                return {'access_token': cookie.value, 'refresh_token': ''}
+        raise AuthError()
+
+    async def request_email_code(self, account):
+        """Ask Bambu to send a verification code using its supported email login."""
+        status, obj, _ = await self.request(
+            'POST', EMAIL_CODE, {'email': account, 'type': 'codeLogin'}
+        )
+        _LOGGER.debug('MakerWorld email verification request: HTTP %s', status)
+        if status != 200 or obj.get('error') or obj.get('code') not in (None, 0, '0'):
+            raise ApiError(f'Email verification request failed (HTTP {status})')
+
     async def profile(self, token):
         status, obj, _ = await self.request('GET', PROFILE, token=token)
         if status in (401,403): raise AuthError()

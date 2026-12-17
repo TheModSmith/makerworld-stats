@@ -1,10 +1,13 @@
+import logging
 import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from .api import Client, LOGIN, tokens, ApiError, AuthError
+from .api import Client, LOGIN, tokens, unwrap, ApiError, AuthError, CsrfError
 from . import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
 
 class MakerWorldFlow(config_entries.ConfigFlow, domain=DOMAIN):
     VERSION = 1
@@ -38,9 +41,10 @@ class MakerWorldFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     status,obj,_ = await self.client.request('POST', LOGIN, {'account':account,'password':user_input['password'],'apiError':''})
                     t = tokens(obj)
                     if t and status == 200: return await self.finish(t)
-                    self.tfa_key = obj.get('tfaKey') or obj.get('tfa_key') or ''
+                    challenge = unwrap(obj)
+                    self.tfa_key = obj.get('tfaKey') or obj.get('tfa_key') or challenge.get('tfaKey') or challenge.get('tfa_key') or ''
                     if self.tfa_key: return await self.async_step_tfa()
-                    if str(obj.get('loginType') or obj.get('login_type') or '').lower() in ('verifycode','verify_code','email','emailcode'):
+                    if str(obj.get('loginType') or obj.get('login_type') or challenge.get('loginType') or challenge.get('login_type') or '').lower() in ('verifycode','verify_code','email','emailcode'):
                         return await self.async_step_email()
                     errors['base'] = 'invalid_auth' if status in (200,400,401,403) else 'cannot_connect'
                 except (aiohttp.ClientError, TimeoutError, ApiError): errors['base']='cannot_connect'
@@ -49,16 +53,38 @@ class MakerWorldFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_email(self, user_input=None): return await self.verify('email',user_input)
     async def async_step_tfa(self, user_input=None): return await self.verify('tfa',user_input)
     async def verify(self, step, user_input):
-        errors={}
+        errors = {}
         if user_input:
             try:
-                code=user_input['code'].strip()
-                if step=='email': status,obj,cookie=await self.client.request('POST',LOGIN,{'account':self.account,'code':code})
-                else: status,obj,cookie=await self.client.request('POST','/api/sign-in/tfa',{'tfaKey':self.tfa_key,'tfaCode':code},base='https://bambulab.com')
-                t=tokens(obj)
-                if step=='tfa' and not t and cookie: t={'access_token':cookie.value,'refresh_token':''}
-                if status==200 and t: return await self.finish(t)
-                errors['base']='invalid_auth'
-            except (aiohttp.ClientError, TimeoutError, ApiError): errors['base']='cannot_connect'
-            except AuthError: errors['base']='invalid_auth'
-        return self.async_show_form(step_id=step,data_schema=vol.Schema({vol.Required('code'):str}),errors=errors)
+                code = ''.join(user_input['code'].split())
+                if not (len(code) == 6 and code.isascii() and code.isdigit()):
+                    raise AuthError()
+                if step == 'tfa':
+                    try:
+                        t = await self.client.verify_tfa(self.tfa_key, code)
+                    except CsrfError:
+                        # Use Bambu's alternate verification flow, not the rejected TFA route.
+                        if '@' not in self.account:
+                            errors['base'] = 'tfa_email_required'
+                        else:
+                            _LOGGER.warning('MakerWorld authenticator endpoint blocked by CSRF; requesting email verification')
+                            await self.client.request_email_code(self.account)
+                            return self.verification_form('email', {'base': 'tfa_email_fallback'})
+                    else:
+                        return await self.finish(t)
+                else:
+                    status, obj, _ = await self.client.request('POST', LOGIN, {'account': self.account, 'code': code})
+                    t = tokens(obj)
+                    if status == 200 and t:
+                        return await self.finish(t)
+                    if status == 429 or status >= 500:
+                        raise ApiError(f'Email verification HTTP {status}')
+                    errors['base'] = 'invalid_auth'
+            except (aiohttp.ClientError, TimeoutError, ApiError):
+                errors['base'] = 'cannot_connect'
+            except AuthError:
+                errors['base'] = 'invalid_auth'
+        return self.verification_form(step, errors)
+
+    def verification_form(self, step, errors):
+        return self.async_show_form(step_id=step, data_schema=vol.Schema({vol.Required('code'):str}), errors=errors)

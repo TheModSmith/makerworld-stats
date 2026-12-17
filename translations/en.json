@@ -26,7 +26,9 @@
     "error": {
       "invalid_auth": "Authentication failed",
       "cannot_connect": "Unable to retrieve MakerWorld profile",
-      "wrong_account": "Use the original account"
+      "wrong_account": "Use the original account",
+      "tfa_email_fallback": "Bambu Lab could not accept the authenticator request. Enter the new verification code sent to your email instead.",
+      "tfa_email_required": "Bambu Lab could not accept the authenticator request. Restart setup using your Bambu Lab account email address."
     },
     "abort": {
       "already_configured": "Account already configured",
