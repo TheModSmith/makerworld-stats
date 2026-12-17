@@ -34,5 +34,20 @@
       "already_configured": "Account already configured",
       "reauth_successful": "Reauthentication successful"
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Gift card tracking (optional)",
+        "description": "Enter only PR- redemption references from Check Status requests, one per line. Never enter actual gift card codes. All references must belong to the selected currency and region. Leave blank to disable tracking.",
+        "data": {
+          "gift_card_references": "Redemption references",
+          "gift_card_currency": "Currency"
+        }
+      }
+    },
+    "error": {
+      "invalid_references": "Enter unique PR- redemption references only, not gift card codes."
+    }
   }
 }

@@ -1,6 +1,9 @@
 """API protocol adapted from omarchy-makerworld 0.3.0, David Reed (MIT)."""
 import math
 import logging
+import re
+from decimal import Decimal, InvalidOperation
+from urllib.parse import urlencode
 import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
@@ -12,6 +15,24 @@ EMAIL_CODE = '/v1/user-service/user/sendemail/code'
 LOGIN = '/v1/user-service/user/login'
 PROFILE = '/v1/design-user-service/my/profile'
 REFRESH = '/v1/user-service/user/refreshtoken'
+MAKERWORLD_WEB = 'https://makerworld.com'
+GIFT_CARD_STATUS = '/v1/point-service/giftcard/selfBuiltStatus'
+GIFT_CARD_FIELDS = ('gift_card_balance', 'unspent_gift_cards', 'gift_cards_redeemed')
+
+# Only accept redemption references, never checkout/redeemable gift card codes.
+REDEMPTION_REF = re.compile(r"PR-[0-9]{14}-[A-Za-z0-9]{4}", re.ASCII)
+CURRENCY_SYMBOLS = {'GBP': '£', 'EUR': '€', 'USD': '$', 'CAD': '$', 'AUD': '$'}
+
+def redemption_refs(value):
+    if not isinstance(value, str):
+        raise ValueError('Invalid redemption references')
+    refs = value.split()
+    if len(refs) > 500 or len(set(refs)) != len(refs) or any(
+        not REDEMPTION_REF.fullmatch(ref) for ref in refs
+    ):
+        raise ValueError('Invalid or duplicate redemption references')
+    return refs
+
 class AuthError(Exception): pass
 class ApiError(Exception): pass
 class CsrfError(ApiError): pass
@@ -101,6 +122,54 @@ class Client:
         if status in (401,403): raise AuthError()
         if status != 200: raise ApiError(f'HTTP {status}')
         return parse(obj)
+    async def gift_cards(self, token, references, currency):
+        """Only call the balance endpoint; never download redemption history."""
+        try:
+            refs = redemption_refs(references)
+        except ValueError:
+            raise ApiError('Invalid gift card references') from None
+        if not refs:
+            return {}  # Opt-in only; no gift-card network requests by default.
+        if currency not in CURRENCY_SYMBOLS:
+            raise ApiError('Unsupported gift card currency')
+        balance = Decimal(0)
+        unspent = 0
+        for number in refs:
+            path = '/api' + GIFT_CARD_STATUS + '?' + urlencode({'redeemNo': number})
+            status, obj, _ = await self.request(
+                'GET', path, base=MAKERWORLD_WEB, cookies={'token': token},
+                extra_headers={
+                    'X-BBL-Client-Type': 'web',
+                    'X-BBL-Client-Version': '00.00.00.01',
+                    'X-BBL-App-Source': 'makerworld',
+                    'X-BBL-Client-Name': 'MakerWorld',
+                    'Referer': MAKERWORLD_WEB + '/en/points?type=RedeemHistory',
+                },
+            )
+            if status != 200:
+                raise ApiError(f'Gift card request HTTP {status}')
+            # The captured response contains only status, balance and balanceType.
+            # Fail closed on an unexpected schema; never forward or log raw JSON.
+            if set(obj) != {'status', 'balance', 'balanceType'}:
+                raise ApiError('Unexpected gift card response schema')
+            if type(obj['status']) is not int or obj['status'] != 0:
+                raise ApiError('Unsupported gift card status')
+            if obj['balanceType'] not in (currency, CURRENCY_SYMBOLS[currency]):
+                raise ApiError('Gift card currency mismatch')
+            raw = obj['balance']
+            if type(raw) not in (int, float):
+                raise ApiError('Invalid gift card balance')
+            try:
+                amount = Decimal(str(raw))
+            except InvalidOperation:
+                raise ApiError('Invalid gift card balance') from None
+            if not amount.is_finite() or amount < 0:
+                raise ApiError('Invalid gift card balance')
+            balance += amount
+            unspent += amount > 0
+        return {'gift_cards_redeemed': len(refs), 'unspent_gift_cards': unspent,
+                'gift_card_currency': currency, 'gift_card_balance': balance}
+
     async def refresh(self, data):
         refresh = data.get('refresh_token')
         if not refresh: raise AuthError()

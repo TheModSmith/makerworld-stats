@@ -1,7 +1,7 @@
 {
   "domain": "makerworld",
   "name": "MakerWorld Stats",
-  "version": "0.1.2",
+  "version": "0.1.4",
   "config_flow": true,
   "documentation": "https://github.com/dreed47/omarchy-makerworld",
   "codeowners": [],

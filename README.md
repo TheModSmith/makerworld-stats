@@ -13,6 +13,7 @@ Developed by **TheModSmith**.
 - Followers
 - Boosts received
 - Available boost tokens
+- Remaining balance, unspent count and tracked count for manually registered gift cards (optional)
 - Automatic hourly updates
 - Independent of the Bambu Lab printer integration
 
@@ -42,3 +43,9 @@ This is an unofficial integration and is not affiliated with MakerWorld or Bambu
 ## Licence
 
 MIT
+
+## Gift card privacy
+
+Gift card tracking is disabled by default. Open the integration's options to enter only the `PR-` redemption references (not the checkout codes) and select a currency. Find each reference in the `redeemNo` parameter of a Check Status request in the browser's Network panel. All references must belong to the same region and currency; a shared currency symbol alone cannot distinguish regions. Add newly redeemed cards manually. Remove all references to disable tracking.
+
+The integration never requests redemption history, which includes spendable gift card codes. It calls only MakerWorld's read-only status endpoint using the existing login token and the supplied references. Only the aggregate balance, currency and counts enter the coordinator and sensor states. References are saved in integration options; do not share those or credentials publicly. Unexpected status response schemas are rejected without logging response bodies. This behavior is based on the observed API response; the server could change its response in the future.

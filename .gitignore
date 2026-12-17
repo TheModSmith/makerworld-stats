@@ -1,0 +1,18 @@
+# Local credentials and browser exports
+*.har
+.env
+.env.*
+secrets.yaml
+credentials.json
+tokens.json
+cookies.json
+# Home Assistant local data
+.storage/
+home-assistant_v2.db*
+home-assistant.log*
+configuration.yaml
+# Backups and generated files
+backups/
+*.bak
+__pycache__/
+*.py[cod]
